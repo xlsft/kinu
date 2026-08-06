@@ -66,9 +66,12 @@ cd package/ipc && go test ./... -race   # ipc_test.go exists
 cd package/dm  && go test ./...         # auth_test.go, passwd_test.go
 ```
 
-The compositor has no tests; verification is a manual run inside a
-Wayland session (`./compositor`, then `WAYLAND_DISPLAY=<socket> foot`
-etc.). dm requires root at runtime (reading `/etc/shadow`, setuid).
+The compositor has no unit tests. Verification: nested mode runs inside
+a Wayland session (`./compositor`, then `WAYLAND_DISPLAY=<socket> foot`
+etc.); the DRM backend is verified in a VM by a dedicated agent —
+see "Testing the DRM backend in a VM" in `package/compositor/README.md`
+(do not launch VMs or touch the host display/input from a coding agent).
+dm requires root at runtime (reading `/etc/shadow`, setuid).
 Before committing — `go vet ./...` / `gofmt` on the changed areas.
 
 ## Running and deployment

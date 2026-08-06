@@ -49,6 +49,58 @@ clients with that `WAYLAND_DISPLAY` as above. Optional flags:
 `-tty` (default `/dev/tty`). Keyboard input is not supported yet —
 pointer only.
 
+### Testing the DRM backend in a VM
+
+This is the checklist for the agent that boots the VM; the compositor
+must be exercised as a real KMS session, not nested.
+
+VM requirements:
+
+- A KMS-capable virtual GPU: qemu `-vga std` (bochs-drm) or
+  `virtio-vga` — either yields `/dev/dri/card0`.
+- evdev input devices (`/dev/input/event*`) — default qemu PS/2 or
+  virtio mouse is fine.
+- Run everything as root (DRM master + VT ioctls).
+
+Setup inside the VM:
+
+```
+# the binary is static pure Go; copy it in (9p/virtfs/scp)
+go build -o compositor .            # on the host, then transfer
+# test client (plain shm, no GPU needed):
+go install github.com/neurlang/wayland/go-wayland-simple-shm@v0.4.3
+```
+
+Run and capture:
+
+```
+./compositor -backend=drm 2>&1 | tee /compositor.log
+# expected early lines:
+#   drm: /dev/dri/card0: <W>x<H>@<Hz> connector <id> crtc <id>
+#   compositor listening on wayland-0
+WAYLAND_DISPLAY=wayland-0 simple-shm &
+```
+
+Verification checklist (report each item's result back):
+
+1. Log shows the `drm: ... connector ... crtc ...` line — modeset ok.
+2. Screen shows a dark blue-purple gradient (compositor background).
+3. Client window appears at ~(60,60): animated colored circles.
+4. Software cursor (white arrow) follows the mouse; moving it over the
+   window does not corrupt rendering.
+5. Second client stacks above the first; clicking raises windows.
+6. Failure reports: paste `/compositor.log` plus a photo/screenshot of
+   the display. Typical failures: `set master` (not root / another DRM
+   master), `no connected connector` (GPU lacks KMS), black screen
+   after modeset (page-flip flow).
+
+Known VM-specific notes:
+
+- If the VM GPU has multiple connectors, the first connected one wins.
+- VT switching is wired (SIGUSR1/SIGUSR2) but a single-VT VM run never
+  exercises it.
+
+
 ## Controls
 
 - Drag a window by its title bar (client issues xdg move).
