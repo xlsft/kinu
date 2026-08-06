@@ -46,8 +46,7 @@ It picks the first connected connector and its preferred mode, takes
 over the VT, and prints a socket name (e.g. `wayland-0`) — launch
 clients with that `WAYLAND_DISPLAY` as above. Optional flags:
 `-drm-device` (default: first existing of /dev/dri/card0..card15) and
-`-tty` (default `/dev/tty`). Keyboard input is not supported yet —
-pointer only.
+`-tty` (default `/dev/tty`). Keyboard uses a built-in "us" layout.
 
 ### Testing the DRM backend in a VM
 
@@ -105,7 +104,8 @@ Known VM-specific notes:
 
 - Drag a window by its title bar (client issues xdg move).
 - Resize by window edges (xdg resize).
-- Clicking a window raises it to the top.
+- Clicking a window raises it to the top and gives it keyboard focus —
+  typing goes to the clicked window.
 - Scroll events go to the focused window.
 
 ## Structure
@@ -113,14 +113,16 @@ Known VM-specific notes:
 - `proto` — Wayland wire protocol: message codec, unix socket,
   file descriptor passing (SCM_RIGHTS).
 - `server` — server side of the protocol: wl_display/wl_registry/
-  wl_compositor/wl_shm/wl_surface/wl_seat/wl_pointer/wl_output and
-  xdg-shell (xdg_wm_base, xdg_surface, xdg_toplevel, xdg_popup).
+  wl_compositor/wl_shm/wl_surface/wl_seat/wl_pointer/wl_keyboard/
+  wl_output and xdg-shell (xdg_wm_base, xdg_surface, xdg_toplevel,
+  xdg_popup).
 - `backend` — nested backend: a window on the host compositor,
-  framebuffer presentation via shm, pointer input from the host.
+  framebuffer presentation via shm, pointer and keyboard input from the
+  host (the host keymap is forwarded to clients).
 - `drm` — minimal KMS driver in pure Go: ioctls on /dev/dri/cardN,
   connector/mode discovery, dumb buffers, page flips.
-- `evdev` — pointer input from /dev/input/eventN (motion, buttons,
-  scroll).
+- `evdev` — pointer and keyboard input from /dev/input/eventN (motion,
+  buttons, scroll, keys).
 - `drmb` — full-session backend: DRM output + evdev input + VT
   switching + software cursor.
 - `comp` — the core: window stack, compositing into the framebuffer,
@@ -131,6 +133,7 @@ Known VM-specific notes:
 
 - shm buffers only (xrgb8888/argb8888); GPU clients (EGL/dmabuf) are not
   supported.
-- No keyboard support yet — pointer only.
+- Keyboard: the DRM mode uses a built-in "us" layout (nested mode
+  forwards the host keymap); no key repeat yet.
 - No subsurfaces, clipboard/drag-and-drop, or xdg-decoration (clients
   draw their own decorations).
