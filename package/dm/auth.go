@@ -18,8 +18,8 @@ import (
 type cryptAlgorithm struct {
 	id    string // magic prefix, e.g. "$6$"
 	new   func() hash.Hash
-	size  int    // digest size in bytes
-	perms [][4]int
+	size  int      // digest size in bytes
+	perms [][4]int // digest byte indices per base64 group; -1 is a literal zero
 }
 
 var (
@@ -27,12 +27,13 @@ var (
 		id: "$6$", new: sha512.New, size: 64,
 		perms: [][4]int{
 			{0, 21, 42, 4}, {22, 43, 1, 4}, {44, 2, 23, 4},
-			{3, 24, 45, 4}, {25, 46, 5, 4}, {47, 6, 26, 4},
-			{27, 48, 7, 4}, {49, 8, 28, 4}, {29, 50, 9, 4},
-			{51, 10, 30, 4}, {31, 52, 11, 4}, {32, 53, 12, 4},
-			{33, 54, 13, 4}, {55, 14, 34, 4}, {15, 35, 56, 4},
-			{36, 57, 16, 4}, {58, 17, 37, 4}, {18, 38, 59, 4},
-			{39, 19, 60, 4}, {20, 40, 61, 4}, {0, 0, 62, 2},
+			{3, 24, 45, 4}, {25, 46, 4, 4}, {47, 5, 26, 4},
+			{6, 27, 48, 4}, {28, 49, 7, 4}, {50, 8, 29, 4},
+			{9, 30, 51, 4}, {31, 52, 10, 4}, {53, 11, 32, 4},
+			{12, 33, 54, 4}, {34, 55, 13, 4}, {56, 14, 35, 4},
+			{15, 36, 57, 4}, {37, 58, 16, 4}, {59, 17, 38, 4},
+			{39, 18, 60, 4}, {40, 61, 19, 4}, {62, 20, 41, 4},
+			{-1, -1, 63, 2},
 		},
 	}
 	sha256Crypt = cryptAlgorithm{
@@ -41,7 +42,7 @@ var (
 			{0, 10, 20, 4}, {21, 1, 11, 4}, {12, 22, 2, 4},
 			{3, 13, 23, 4}, {24, 4, 14, 4}, {15, 25, 5, 4},
 			{6, 16, 26, 4}, {27, 7, 17, 4}, {18, 28, 8, 4},
-			{29, 19, 9, 4}, {0, 31, 30, 3},
+			{9, 19, 29, 4}, {-1, 31, 30, 3},
 		},
 	}
 )
@@ -100,8 +101,14 @@ func crypt(key string, setting string) (string, error) {
 	sb.WriteByte('$')
 	var d [64]byte
 	copy(d[:], digest)
+	at := func(i int) byte {
+		if i < 0 {
+			return 0
+		}
+		return d[i]
+	}
 	for _, p := range alg.perms {
-		b64From24bit(&sb, d[p[0]], d[p[1]], d[p[2]], p[3])
+		b64From24bit(&sb, at(p[0]), at(p[1]), at(p[2]), p[3])
 	}
 	return sb.String(), nil
 }
