@@ -1,0 +1,361 @@
+// Package comp is the compositor core: it tracks windows, composites
+// their buffers into the output framebuffer, and routes pointer input.
+//
+// Threading: protocol hooks run on client connection goroutines, backend
+// callbacks on the host dispatch goroutine. All Comp state is guarded by
+// one mutex; host protocol traffic happens only from backend callbacks.
+package comp
+
+import (
+	"sync"
+
+	"github.com/xlsft/kinu/package/compositor/backend"
+	"github.com/xlsft/kinu/package/compositor/server"
+)
+
+// Window is a mapped client surface: an xdg_toplevel or xdg_popup.
+type Window struct {
+	Tl  *server.Toplevel // exactly one of Tl/Pop is non-nil
+	Pop *server.Popup
+
+	X, Y int32 // surface origin in output coordinates
+}
+
+// Surface returns the window's wl_surface.
+func (w *Window) Surface() *server.Surface {
+	if w.Tl != nil {
+		return w.Tl.Surface()
+	}
+	return w.Pop.Surface()
+}
+
+// Comp is the compositor.
+type Comp struct {
+	srv *server.Server
+	be  *backend.Backend
+
+	mu      sync.Mutex
+	windows []*Window // stacking order, bottom first
+	focus   *Window
+	px, py  float64 // pointer position in output coordinates
+
+	grab *grab // interactive move/resize in progress
+
+	W, H    int32
+	fb      []byte
+	dirty   bool
+	cascade int
+}
+
+// New wires the compositor to the server hooks and backend callbacks.
+func New(srv *server.Server, be *backend.Backend) *Comp {
+	c := &Comp{srv: srv, be: be, W: be.W, H: be.H}
+	c.fb = make([]byte, c.W*c.H*4)
+	c.dirty = true
+
+	srv.SetOutputSize(c.W, c.H)
+	srv.Hooks = server.Hooks{
+		Commit:       c.onCommit,
+		SurfaceGone:  c.onSurfaceGone,
+		NewToplevel:  c.onNewToplevel,
+		ToplevelGone: c.onToplevelGone,
+		Move:         c.onMove,
+		Resize:       c.onResize,
+		NewPopup:     c.onNewPopup,
+		PopupGone:    c.onPopupGone,
+	}
+
+	be.OnFrame = c.render
+	be.OnResize = c.onBackendResize
+	be.OnMotion = c.onMotion
+	be.OnButton = c.onButton
+	be.OnAxis = c.onAxis
+	return c
+}
+
+// Render performs the initial paint before the backend dispatch loop
+// starts; call it once from main.
+func (c *Comp) Render() { c.render(0) }
+
+// --- server hooks (client connection goroutines) ---
+
+func (c *Comp) onCommit(s *server.Surface) {
+	c.mu.Lock()
+	c.dirty = true
+	c.mu.Unlock()
+}
+
+func (c *Comp) onSurfaceGone(s *server.Surface) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.windows = removeIf(c.windows, func(w *Window) bool {
+		return w.Surface() == s
+	})
+	c.dirty = true
+}
+
+func (c *Comp) onNewToplevel(t *server.Toplevel) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	off := int32(60 + c.cascade*36)
+	c.cascade = (c.cascade + 1) % 8
+	w := &Window{Tl: t, X: off, Y: off}
+	c.windows = append(c.windows, w)
+	c.dirty = true
+}
+
+func (c *Comp) onToplevelGone(t *server.Toplevel) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.windows = removeIf(c.windows, func(w *Window) bool { return w.Tl == t })
+	if c.focus != nil && c.focus.Tl == t {
+		c.focus = nil
+	}
+	if c.grab != nil && c.grab.win.Tl == t {
+		c.grab = nil
+	}
+	// Popups of the dead toplevel go away with it.
+	c.windows = removeIf(c.windows, func(w *Window) bool {
+		return w.Pop != nil && w.Pop.ParentSurface() == t.Surface()
+	})
+	c.dirty = true
+}
+
+func (c *Comp) onNewPopup(p *server.Popup) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	px, py := c.surfacePos(p.ParentSurface())
+	rx, ry := p.RelPos()
+	w := &Window{Pop: p, X: px + rx, Y: py + ry}
+	// Insert directly above the parent window.
+	idx := len(c.windows)
+	for i := len(c.windows) - 1; i >= 0; i-- {
+		if c.windows[i].Surface() == p.ParentSurface() {
+			idx = i + 1
+			break
+		}
+	}
+	c.windows = insert(c.windows, idx, w)
+	c.dirty = true
+}
+
+func (c *Comp) onPopupGone(p *server.Popup) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.windows = removeIf(c.windows, func(w *Window) bool { return w.Pop == p })
+	if c.focus != nil && c.focus.Pop == p {
+		c.focus = nil
+	}
+	c.dirty = true
+}
+
+// surfacePos returns the output coordinates of a surface's origin.
+func (c *Comp) surfacePos(s *server.Surface) (int32, int32) {
+	for _, w := range c.windows {
+		if w.Surface() == s {
+			return w.X, w.Y
+		}
+	}
+	return 0, 0
+}
+
+// --- rendering (host dispatch goroutine) ---
+
+func (c *Comp) render(time uint32) {
+	c.mu.Lock()
+	if !c.dirty {
+		c.mu.Unlock()
+		return
+	}
+	c.dirty = false
+
+	paintBackground(c.fb, c.W, c.H)
+
+	var rendered []*server.Surface
+	for _, w := range c.windows {
+		s := w.Surface()
+		if s == nil || !s.Mapped() {
+			if s != nil {
+				rendered = append(rendered, s)
+			}
+			continue
+		}
+		buf := s.Buffer()
+		if buf == nil {
+			continue
+		}
+		ox, oy := s.AttachOffset()
+		x, y := w.X-ox, w.Y-oy
+		buf.WithData(func(data []byte, bw, bh, stride int32) {
+			blit(c.fb, c.W, c.H, data, bw, bh, stride, x, y,
+				buf.Format == server.FormatARGB8888)
+		})
+		rendered = append(rendered, s)
+	}
+	c.mu.Unlock()
+
+	// Complete frame callbacks and release replaced buffers.
+	for _, s := range rendered {
+		s.Rendered(time)
+	}
+
+	if !c.be.Present(c.fb) {
+		// All host buffers busy: repaint on the next frame.
+		c.mu.Lock()
+		c.dirty = true
+		c.mu.Unlock()
+	}
+}
+
+func (c *Comp) onBackendResize(w, h int32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.W, c.H = w, h
+	c.fb = make([]byte, w*h*4)
+	c.srv.SetOutputSize(w, h)
+	c.dirty = true
+}
+
+// --- input routing (host dispatch goroutine) ---
+
+func (c *Comp) onMotion(x, y float64, time uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.px, c.py = x, y
+
+	if c.grab != nil {
+		c.grabMotion()
+		return
+	}
+
+	w := c.windowAt(int32(x), int32(y))
+	if w != c.focus {
+		serial := c.srv.Serial()
+		if c.focus != nil {
+			c.focus.Surface().PointerLeave(serial)
+		}
+		c.focus = w
+		if w != nil {
+			lx, ly := c.local(w, x, y)
+			w.Surface().PointerEnter(serial, lx, ly)
+		}
+	}
+	if c.focus != nil {
+		lx, ly := c.local(c.focus, x, y)
+		c.focus.Surface().PointerMotion(time, lx, ly)
+	}
+}
+
+func (c *Comp) onButton(button, state, time uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.grab != nil {
+		if state == server.ButtonReleased {
+			c.grab = nil
+		}
+		return
+	}
+
+	w := c.windowAt(int32(c.px), int32(c.py))
+	if w != nil && w.Tl != nil && state == server.ButtonPressed {
+		c.raise(w)
+	}
+	if c.focus != nil {
+		c.focus.Surface().PointerButton(c.srv.Serial(), time, button, state)
+	}
+}
+
+func (c *Comp) onAxis(axis uint32, value float64, time uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.focus != nil {
+		discrete := int32(0)
+		if value != 0 {
+			discrete = int32(1)
+			if value < 0 {
+				discrete = -1
+			}
+		}
+		c.focus.Surface().PointerAxis(time, axis, value*10, discrete)
+	}
+}
+
+// windowAt returns the topmost window accepting input at (x, y).
+func (c *Comp) windowAt(x, y int32) *Window {
+	for i := len(c.windows) - 1; i >= 0; i-- {
+		w := c.windows[i]
+		s := w.Surface()
+		if s == nil || !s.Mapped() {
+			continue
+		}
+		g := c.geom(w)
+		lx, ly := x-w.X-g.X, y-w.Y-g.Y
+		if lx < 0 || ly < 0 || lx >= g.W || ly >= g.H {
+			continue
+		}
+		if s.InputHit(lx, ly) {
+			return w
+		}
+	}
+	return nil
+}
+
+// geom returns the window geometry rect (surface-relative).
+func (c *Comp) geom(w *Window) server.Rect {
+	if w.Tl != nil {
+		return w.Tl.Geometry()
+	}
+	s := w.Surface()
+	sw, sh := s.Size()
+	return server.Rect{W: sw, H: sh}
+}
+
+// local converts output coordinates to surface-local coordinates.
+func (c *Comp) local(w *Window, x, y float64) (float64, float64) {
+	g := c.geom(w)
+	return x - float64(w.X+g.X), y - float64(w.Y+g.Y)
+}
+
+// raise moves a toplevel window (and its popups) to the top.
+func (c *Comp) raise(w *Window) {
+	var pops []*Window
+	for _, o := range c.windows {
+		if o.Pop != nil && o.Pop.ParentSurface() == w.Surface() {
+			pops = append(pops, o)
+		}
+	}
+	c.windows = removeIf(c.windows, func(o *Window) bool {
+		if o == w {
+			return true
+		}
+		for _, p := range pops {
+			if o == p {
+				return true
+			}
+		}
+		return false
+	})
+	c.windows = append(c.windows, w)
+	c.windows = append(c.windows, pops...)
+	c.dirty = true
+}
+
+// --- helpers ---
+
+func removeIf(wins []*Window, pred func(*Window) bool) []*Window {
+	out := wins[:0]
+	for _, w := range wins {
+		if !pred(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func insert(wins []*Window, idx int, w *Window) []*Window {
+	wins = append(wins, nil)
+	copy(wins[idx+1:], wins[idx:])
+	wins[idx] = w
+	return wins
+}
