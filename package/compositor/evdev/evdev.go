@@ -1,5 +1,6 @@
-// Package evdev reads pointer input from Linux evdev device nodes
-// (/dev/input/eventN): relative motion, buttons, and scroll wheels.
+// Package evdev reads pointer and keyboard input from Linux evdev
+// device nodes (/dev/input/eventN): relative motion, buttons, scroll
+// wheels, and key presses.
 package evdev
 
 import (
@@ -28,7 +29,9 @@ const (
 	btnLeft = 0x110 // BTN_LEFT
 	btnMax  = 0x117 // BTN_TASK: end of the pointer button range
 
-	keyA = 30 // KEY_A: used to recognize keyboards
+	keyA     = 30    // KEY_A: used to recognize keyboards
+	keyEnter = 28    // KEY_ENTER: used to recognize keyboards
+	keyMax   = 0x120 // above this: consumer/system control keys, not forwarded
 
 	axisVertical   = 0 // wl_pointer axis: vertical
 	axisHorizontal = 1 // wl_pointer axis: horizontal
@@ -63,34 +66,47 @@ type PointerEvents struct {
 	Axis func(axis uint32, value float64, time uint32)
 }
 
-// Device is an open evdev pointer device.
+// Device is an open evdev input device.
 type Device struct {
 	fd   *os.File
 	path string
 	name string
+	kind int
 }
 
-// Scan probes /dev/input/event0..63 and returns every pointer-like
-// device: one whose EV_KEY capabilities include BTN_LEFT and that has
-// REL_X (relative) or ABS_X (absolute) axes. Missing or unreadable
-// nodes are skipped.
-func Scan() ([]*Device, error) {
-	var devs []*Device
+// Device kinds.
+const (
+	kindPointer = iota
+	kindKeyboard
+)
+
+// Scan probes /dev/input/event0..63 and classifies every usable device.
+// A device is pointer-like when its EV_KEY capabilities include BTN_LEFT
+// and it has REL_X (relative) or ABS_X (absolute) axes; keyboard-like
+// when it has KEY_A and KEY_ENTER but not BTN_LEFT. Missing or
+// unreadable nodes are skipped.
+func Scan() (pointers, keyboards []*Device, err error) {
 	for i := 0; i < 64; i++ {
 		path := fmt.Sprintf("/dev/input/event%d", i)
-		d, err := openPointer(path)
+		d, err := openDevice(path)
 		if err != nil || d == nil {
 			continue
 		}
 		log.Printf("evdev: using %s (%s)", path, d.name)
-		devs = append(devs, d)
+		switch d.kind {
+		case kindPointer:
+			pointers = append(pointers, d)
+		case kindKeyboard:
+			keyboards = append(keyboards, d)
+		}
 	}
-	return devs, nil
+	return pointers, keyboards, nil
 }
 
-// openPointer opens path and returns it as a Device when it looks like
-// a pointer, or nil (closing the fd) when it does not.
-func openPointer(path string) (*Device, error) {
+// openDevice opens path and returns it as a Device when it looks like a
+// pointer or a keyboard, or nil (closing the fd) when it looks like
+// neither.
+func openDevice(path string) (*Device, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -116,11 +132,13 @@ func openPointer(path string) (*Device, error) {
 		_ = ioctl(f.Fd(), eviocgBitAbs, unsafe.Pointer(&abs[0]))
 	}
 
-	if !bit(keys[:], btnLeft) || (!bit(rel[:], relX) && !bit(abs[:], absX)) {
-		// TODO: keyboard support needs keymaps; skip keyboards for now.
-		if bit(keys[:], keyA) {
-			log.Printf("evdev: skipping keyboard %s", path)
-		}
+	kind := -1
+	switch {
+	case bit(keys[:], btnLeft) && (bit(rel[:], relX) || bit(abs[:], absX)):
+		kind = kindPointer
+	case bit(keys[:], keyA) && bit(keys[:], keyEnter) && !bit(keys[:], btnLeft):
+		kind = kindKeyboard
+	default:
 		f.Close()
 		return nil, nil
 	}
@@ -132,7 +150,7 @@ func openPointer(path string) (*Device, error) {
 			name = string(nameBuf[:n])
 		}
 	}
-	return &Device{fd: f, path: path, name: name}, nil
+	return &Device{fd: f, path: path, name: name, kind: kind}, nil
 }
 
 // Name returns the device name reported by EVIOCGNAME.
@@ -184,6 +202,40 @@ func (d *Device) Run(ev PointerEvents) {
 				if code >= btnLeft && code <= btnMax && ev.Button != nil {
 					ev.Button(uint32(code), uint32(val), time)
 				}
+			}
+		}
+	}
+}
+
+// KeyboardEvents delivers key input from a Device. Any field may be
+// nil. Times are kernel monotonic milliseconds from the event timeval.
+type KeyboardEvents struct {
+	// Key fires on key press/release (evdev code, state 1/0). Autorepeat
+	// events (value 2) are dropped.
+	Key func(key, state uint32, time uint32)
+}
+
+// RunKeyboard reads and dispatches EV_KEY events until the fd fails or
+// is closed. Key codes below keyMax are forwarded with their state;
+// autorepeat (value 2) is dropped.
+func (d *Device) RunKeyboard(ev KeyboardEvents) {
+	var buf [inputEventSize * 32]byte
+	for {
+		n, err := d.fd.Read(buf[:])
+		if err != nil {
+			log.Printf("evdev: %s: %v", d.path, err)
+			return
+		}
+		for off := 0; off+inputEventSize <= n; off += inputEventSize {
+			sec := int64(binary.LittleEndian.Uint64(buf[off:]))
+			usec := int64(binary.LittleEndian.Uint64(buf[off+8:]))
+			typ := binary.LittleEndian.Uint16(buf[off+16:])
+			code := binary.LittleEndian.Uint16(buf[off+18:])
+			val := int32(binary.LittleEndian.Uint32(buf[off+20:]))
+			time := uint32(sec*1000 + usec/1000)
+
+			if typ == evKey && code < keyMax && val != 2 && ev.Key != nil {
+				ev.Key(uint32(code), uint32(val), time)
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 // Package drmb is the full-session backend: it drives a DRM/KMS output
-// directly, reads pointer input from evdev, handles VT switching, and
-// draws a software cursor over the composited frame.
+// directly, reads pointer and keyboard input from evdev, handles VT
+// switching, and draws a software cursor over the composited frame.
 package drmb
 
 import (
@@ -22,6 +22,7 @@ type Backend struct {
 	dev  *drm.Device
 	vt   *vt
 	ptrs []*evdev.Device
+	kbds []*evdev.Device
 
 	w, h int32
 
@@ -57,13 +58,17 @@ func Open(devicePath, ttyPath string) (*Backend, error) {
 		b.vt = v
 	}
 
-	ptrs, err := evdev.Scan()
+	ptrs, kbds, err := evdev.Scan()
 	if err != nil {
 		log.Printf("drmb: evdev scan: %v", err)
 	}
 	b.ptrs = ptrs
 	if len(ptrs) == 0 {
 		log.Printf("drmb: no pointer devices found")
+	}
+	b.kbds = kbds
+	if len(kbds) == 0 {
+		log.Printf("drmb: no keyboard devices found")
 	}
 	return b, nil
 }
@@ -103,6 +108,9 @@ func (b *Backend) Run() {
 			Axis:   b.onAxis,
 		})
 	}
+	for _, k := range b.kbds {
+		go k.RunKeyboard(evdev.KeyboardEvents{Key: b.onKey})
+	}
 	for {
 		ms := b.dev.WaitFlip()
 		if b.cb.Frame != nil {
@@ -115,6 +123,9 @@ func (b *Backend) Run() {
 func (b *Backend) Close() {
 	for _, p := range b.ptrs {
 		p.Close()
+	}
+	for _, k := range b.kbds {
+		k.Close()
 	}
 	if b.vt != nil {
 		b.vt.restore()
@@ -149,6 +160,14 @@ func (b *Backend) onButton(button, state uint32, time uint32) {
 func (b *Backend) onAxis(axis uint32, value float64, time uint32) {
 	if b.cb.Axis != nil {
 		b.cb.Axis(axis, value, time)
+	}
+}
+
+// --- evdev keyboard input (reader goroutines) ---
+
+func (b *Backend) onKey(key, state uint32, time uint32) {
+	if b.cb.Key != nil {
+		b.cb.Key(key, state, time)
 	}
 }
 
