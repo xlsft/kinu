@@ -494,3 +494,40 @@ func insert(wins []*Window, idx int, w *Window) []*Window {
 	wins[idx] = w
 	return wins
 }
+
+// WindowInfo describes a managed window for external introspection.
+type WindowInfo struct {
+	Title string `json:"title"`
+	AppID string `json:"app_id,omitempty"`
+	Popup bool   `json:"popup,omitempty"`
+	X     int32  `json:"x"`
+	Y     int32  `json:"y"`
+	W     int32  `json:"w"`
+	H     int32  `json:"h"`
+}
+
+// WindowInfos returns the current window list, bottom first.
+func (c *Comp) WindowInfos() []WindowInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]WindowInfo, 0, len(c.windows))
+	for _, w := range c.windows {
+		g := c.geom(w)
+		info := WindowInfo{X: w.X, Y: w.Y, W: g.W, H: g.H}
+		if w.Tl != nil {
+			info.Title = w.Tl.Title()
+			info.AppID = w.Tl.AppID()
+		} else {
+			info.Popup = true
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// Redraw schedules a repaint at the next frame.
+func (c *Comp) Redraw() {
+	c.mu.Lock()
+	c.dirty = true
+	c.mu.Unlock()
+}
