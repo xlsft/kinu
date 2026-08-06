@@ -35,6 +35,20 @@ type Hooks struct {
 	Commit func(s *Surface)
 	// SurfaceGone fires when a surface is destroyed or its client died.
 	SurfaceGone func(s *Surface)
+	// NewToplevel fires when an xdg_toplevel is created.
+	NewToplevel func(t *Toplevel)
+	// ToplevelGone fires when an xdg_toplevel is destroyed.
+	ToplevelGone func(t *Toplevel)
+	// TitleChanged fires when a toplevel title or app_id changes.
+	TitleChanged func(t *Toplevel)
+	// Move requests an interactive move for the toplevel.
+	Move func(t *Toplevel)
+	// Resize requests an interactive resize with the given edge mask.
+	Resize func(t *Toplevel, edges uint32)
+	// NewPopup fires when an xdg_popup is created.
+	NewPopup func(p *Popup)
+	// PopupGone fires when an xdg_popup is destroyed.
+	PopupGone func(p *Popup)
 }
 
 // Listen binds the first free wayland-N socket and returns the server.
@@ -79,11 +93,16 @@ func (s *Server) onConnect(c *proto.Conn) {
 }
 
 func (s *Server) onClose(c *proto.Conn) {
-	// Tear down surfaces whose client vanished, so the compositor can
-	// unmap their windows.
+	// Tear down surfaces and window roles whose client vanished, so the
+	// compositor can unmap their windows.
 	for _, obj := range c.Objects() {
-		if surf, ok := obj.(*Surface); ok {
-			surf.gone()
+		switch o := obj.(type) {
+		case *Surface:
+			o.gone()
+		case *Toplevel:
+			o.gone()
+		case *Popup:
+			o.gone()
 		}
 	}
 	s.mu.Lock()

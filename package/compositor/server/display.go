@@ -15,6 +15,7 @@ type Global struct {
 var globals = []Global{
 	{Name: 1, Iface: "wl_compositor", Version: 4},
 	{Name: 2, Iface: "wl_shm", Version: 1},
+	{Name: 3, Iface: "xdg_wm_base", Version: 2},
 	{Name: 4, Iface: "wl_seat", Version: 5},
 	{Name: 5, Iface: "wl_output", Version: 3},
 }
@@ -133,6 +134,8 @@ func (r *Registry) bind(name uint32, iface string, version, id uint32) {
 		shm := &Shm{id: id, conn: c}
 		c.Add(id, shm)
 		shm.advertise()
+	case "xdg_wm_base":
+		c.Add(id, &WmBase{srv: s, id: id, conn: c, version: version})
 	case "wl_seat":
 		seat := &Seat{srv: s, id: id, conn: c, version: version}
 		c.Add(id, seat)
