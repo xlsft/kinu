@@ -159,19 +159,32 @@ func (b *Backend) Present(fb []byte) bool {
 
 	_ = b.surface.Attach(hb.buf, 0, 0)
 	_ = b.surface.Damage(0, 0, b.W, b.H)
+	b.requestFrameLocked()
+	_ = b.surface.Commit()
+	hb.busy = true
+	return true
+}
 
+// RequestFrame re-arms the host frame callback if none is pending, so the
+// render loop keeps being driven even when nothing was presented.
+func (b *Backend) RequestFrame() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.requestFrameLocked()
+	_ = b.surface.Commit()
+}
+
+// requestFrameLocked asks for a frame callback unless one is pending.
+// Caller holds b.mu.
+func (b *Backend) requestFrameLocked() {
 	if b.callback != nil {
-		wlclient.CallbackDestroy(b.callback)
-		b.callback = nil
+		return
 	}
 	cb, err := b.surface.Frame()
 	if err == nil {
 		b.callback = cb
 		wlclient.CallbackAddListener(cb, b)
 	}
-	_ = b.surface.Commit()
-	hb.busy = true
-	return true
 }
 
 func (b *Backend) freeBuffer() *hostBuffer {
@@ -299,12 +312,14 @@ func (b *Backend) HandleSeatName(wl.SeatNameEvent) {}
 
 // --- xdg window handlers ---
 
-// HandleSurfaceConfigure acks host configures.
+// HandleSurfaceConfigure acks host configures and re-arms the frame
+// callback (the host may have paused frames while occluded).
 func (b *Backend) HandleSurfaceConfigure(ev xdg.SurfaceConfigureEvent) {
 	_ = b.xdgSurf.AckConfigure(ev.Serial)
 	b.mu.Lock()
 	b.pending = nil
 	b.mu.Unlock()
+	b.RequestFrame()
 }
 
 // HandleToplevelConfigure tracks host window resizes.

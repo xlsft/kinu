@@ -165,6 +165,8 @@ func (c *Comp) render(time uint32) {
 	c.mu.Lock()
 	if !c.dirty {
 		c.mu.Unlock()
+		// Keep the frame chain alive so later commits get rendered.
+		c.be.RequestFrame()
 		return
 	}
 	c.dirty = false
