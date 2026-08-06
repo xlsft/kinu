@@ -27,7 +27,8 @@ const (
 	kOff      = 4 // K_OFF: keyboard input goes nowhere
 )
 
-// vtMode mirrors struct vt_mode (6 bytes).
+// vtMode mirrors struct vt_mode (8 bytes: 2 chars + 3 shorts, all
+// naturally aligned, no padding).
 type vtMode struct {
 	mode   int8
 	waitv  int8
@@ -36,7 +37,7 @@ type vtMode struct {
 	frsig  int16
 }
 
-var _ [unsafe.Sizeof(vtMode{})]byte = [6]byte{}
+var _ [unsafe.Sizeof(vtMode{})]byte = [8]byte{}
 
 // vt owns the controlling terminal while the DRM backend runs: it saves
 // the console state, switches the VT to process-controlled graphics

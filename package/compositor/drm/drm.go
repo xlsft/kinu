@@ -46,18 +46,18 @@ const (
 
 // cardRes mirrors struct drm_mode_card_res.
 type cardRes struct {
-	fbIDPtr        uint64
-	crtcIDPtr      uint64
-	connectorIDPtr uint64
-	encoderIDPtr   uint64
-	countFbs       uint32
-	countCrtcs     uint32
+	fbIDPtr         uint64
+	crtcIDPtr       uint64
+	connectorIDPtr  uint64
+	encoderIDPtr    uint64
+	countFbs        uint32
+	countCrtcs      uint32
 	countConnectors uint32
-	countEncoders  uint32
-	minWidth       uint32
-	maxWidth       uint32
-	minHeight      uint32
-	maxHeight      uint32
+	countEncoders   uint32
+	minWidth        uint32
+	maxWidth        uint32
+	minHeight       uint32
+	maxHeight       uint32
 }
 
 // modeInfo mirrors struct drm_mode_modeinfo.
