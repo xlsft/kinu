@@ -19,8 +19,9 @@ func paintBackground(fb []byte, w, h int32) {
 }
 
 // blit copies src (8888, little-endian BGRA) into dst at (x, y), clipped
-// to the output. With alpha=true pixels are blended source-over using
-// their alpha channel; otherwise they are copied as opaque.
+// to the output. With alpha=true pixels are blended source-over treating
+// src as premultiplied (as wl_shm argb8888 requires); otherwise they are
+// copied as opaque.
 func blit(dst []byte, dstW, dstH int32, src []byte, srcW, srcH, srcStride int32, x, y int32, alpha bool) {
 	// clip
 	sx, sy := int32(0), int32(0)
@@ -63,10 +64,11 @@ func blit(dst []byte, dstW, dstH int32, src []byte, srcW, srcH, srcStride int32,
 				copy(dst[d:d+4], src[s:s+4])
 			case 0:
 			default:
+				// premultiplied source-over: dst = src + dst*(1-a)
 				ia := 255 - a
-				dst[d+0] = byte((uint32(src[s+0])*a + uint32(dst[d+0])*ia) / 255)
-				dst[d+1] = byte((uint32(src[s+1])*a + uint32(dst[d+1])*ia) / 255)
-				dst[d+2] = byte((uint32(src[s+2])*a + uint32(dst[d+2])*ia) / 255)
+				dst[d+0] = src[s+0] + byte(uint32(dst[d+0])*ia/255)
+				dst[d+1] = src[s+1] + byte(uint32(dst[d+1])*ia/255)
+				dst[d+2] = src[s+2] + byte(uint32(dst[d+2])*ia/255)
 				dst[d+3] = 0xff
 			}
 		}
