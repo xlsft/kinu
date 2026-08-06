@@ -47,8 +47,8 @@ func TestCryptRoundTrip(t *testing.T) {
 }
 
 func TestCryptUnsupported(t *testing.T) {
-	if _, err := crypt("x", "$y$j9T$whatever"); err == nil {
-		t.Error("yescrypt setting should be rejected")
+	if _, err := crypt("x", "$1$MD5$salt"); err == nil {
+		t.Error("md5-crypt setting should be rejected")
 	}
 	if _, err := crypt("x", "plain"); err == nil {
 		t.Error("bare string should be rejected")

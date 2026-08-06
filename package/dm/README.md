@@ -32,10 +32,12 @@ hangup (EOF) dm exits.
 
 ## Authentication
 
-The password is verified against `/etc/shadow`: sha512-crypt (`$6$`)
-and sha256-crypt (`$5$`) are implemented per Ulrich Drepper's
-specification, without PAM or cgo. Locked (`!`, `*`) and passwordless
-entries never let anyone in.
+The password is verified against `/etc/shadow`: yescrypt (`$y$`, the
+default in modern distributions), sha512-crypt (`$6$`) and sha256-crypt
+(`$5$`) are implemented, without PAM or cgo. yescrypt is a pure Go port
+of the reference implementation (`yescrypt.go`), verified against the
+system libxcrypt. Locked (`!`, `*`) and passwordless entries never let
+anyone in.
 
 ## Session
 
@@ -53,8 +55,11 @@ before exec.
 
 ## Structure
 
-- `auth.go` — sha256/sha512-crypt and password verification against
-  `/etc/shadow`.
+- `auth.go` — scheme dispatch and password verification against
+  `/etc/shadow`; sha256/sha512-crypt.
+- `yescrypt.go` — pure Go port of the yescrypt reference
+  implementation: setting string parsing, KDF (ROMix with pwxform),
+  hash encoding.
 - `passwd.go` — parsing `/etc/passwd` and `/etc/group`.
 - `session.go` — launching the session with credentials and a login
   environment.
@@ -63,9 +68,9 @@ before exec.
 
 ## Limitations
 
-- No PAM: only the `$5$`/`$6$` schemes are supported; yescrypt (`$y$`),
-  the default in modern distributions, is not supported yet — such
-  hashes are rejected.
+- No PAM: only the `$y$`/`$5$`/`$6$` schemes are supported; md5-crypt,
+  bcrypt, gost-yescrypt and other schemes are rejected. yescrypt hashes
+  using a shared ROM (NROM) or the `g` upgrade field are not supported.
 - No VT management (console switching, DRM) and no graphical greeter —
   text tty only.
 - `XDG_RUNTIME_DIR` is not created: without logind it must be prepared

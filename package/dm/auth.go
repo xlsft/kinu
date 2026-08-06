@@ -58,10 +58,14 @@ const (
 // ErrBadHash is returned for malformed or unsupported shadow entries.
 var ErrBadHash = errors.New("dm: unsupported or malformed password hash")
 
-// crypt computes the sha256-crypt / sha512-crypt of key for the given
-// setting string (magic, optional rounds and salt), following Ulrich
+// crypt computes the password hash of key for the given setting
+// string: yescrypt ("$y$", see yescrypt.go) or sha256-crypt /
+// sha512-crypt (magic, optional rounds and salt), following Ulrich
 // Drepper's specification.
 func crypt(key string, setting string) (string, error) {
+	if strings.HasPrefix(setting, yescryptPrefix) {
+		return yescryptCrypt(key, setting)
+	}
 	var alg *cryptAlgorithm
 	switch {
 	case strings.HasPrefix(setting, sha512Crypt.id):
