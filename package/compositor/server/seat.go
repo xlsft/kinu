@@ -4,8 +4,11 @@ import (
 	"github.com/xlsft/kinu/package/compositor/proto"
 )
 
-// Seat capabilities advertised to clients: pointer only.
-const capPointer = 1
+// Seat capabilities advertised to clients.
+const (
+	capPointer  = 1
+	capKeyboard = 2
+)
 
 // Pointer button states.
 const (
@@ -22,7 +25,12 @@ type Seat struct {
 }
 
 func (s *Seat) advertise() {
-	_ = s.conn.Send(s.id, 0, proto.NewEncoder().Uint32(capPointer))
+	// The keyboard is only offered when the server has a keymap to send.
+	caps := uint32(capPointer)
+	if s.srv.HasKeymap() {
+		caps |= capKeyboard
+	}
+	_ = s.conn.Send(s.id, 0, proto.NewEncoder().Uint32(caps))
 	if s.version >= 2 {
 		_ = s.conn.Send(s.id, 1, proto.NewEncoder().String("seat0"))
 	}
@@ -38,7 +46,17 @@ func (s *Seat) Dispatch(c *proto.Conn, op uint16, dec *proto.Decoder) error {
 			return err
 		}
 		c.Add(id, &Pointer{seat: s, id: id, conn: c, version: s.version})
-	case 1, 2: // get_keyboard / get_touch — inert, not advertised
+	case 1: // get_keyboard(new_id)
+		id, err := dec.Uint32()
+		if err != nil {
+			return err
+		}
+		if s.srv.HasKeymap() {
+			newKeyboard(s, c, id)
+		} else {
+			c.Add(id, &inert{id: id})
+		}
+	case 2: // get_touch — inert, not advertised
 		id, err := dec.Uint32()
 		if err != nil {
 			return err

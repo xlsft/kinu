@@ -15,8 +15,9 @@ import (
 type Server struct {
 	ln *proto.Listener
 
-	mu    sync.Mutex
-	conns map[*proto.Conn]struct{}
+	mu     sync.Mutex
+	conns  map[*proto.Conn]struct{}
+	keymap []byte // XKB keymap for wl_keyboard, nil until SetKeymap
 
 	serial atomic.Uint32
 
@@ -83,6 +84,29 @@ func (s *Server) OutputSize() (int32, int32) {
 
 // Close stops listening for new clients.
 func (s *Server) Close() error { return s.ln.Close() }
+
+// SetKeymap installs the XKB keymap (text format) sent to wl_keyboard
+// objects. Call it before clients connect.
+func (s *Server) SetKeymap(data []byte) {
+	s.mu.Lock()
+	s.keymap = data
+	s.mu.Unlock()
+}
+
+// HasKeymap reports whether a keymap was installed with SetKeymap. The
+// keyboard capability is only advertised when one exists.
+func (s *Server) HasKeymap() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keymap != nil
+}
+
+// Keymap returns the keymap installed with SetKeymap, or nil.
+func (s *Server) Keymap() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keymap
+}
 
 func (s *Server) onConnect(c *proto.Conn) {
 	c.Add(proto.DisplayID, &Display{srv: s})

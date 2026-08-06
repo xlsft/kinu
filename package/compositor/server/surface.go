@@ -105,7 +105,8 @@ type Surface struct {
 	pInputSet bool
 	pFrames   []*Callback
 
-	entered map[*Pointer]struct{} // pointers currently inside
+	entered   map[*Pointer]struct{}  // pointers currently inside
+	enteredKb map[*Keyboard]struct{} // keyboards currently focused
 }
 
 // wl_surface request opcodes.
