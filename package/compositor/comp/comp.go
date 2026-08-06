@@ -39,6 +39,10 @@ type Comp struct {
 	focus   *Window
 	px, py  float64 // pointer position in output coordinates
 
+	kbFocus   *Window         // keyboard focus, independent of pointer hover
+	kbMods    uint32          // current modifier mask (xkb indices)
+	kbPressed map[uint32]bool // evdev codes currently held down
+
 	grab *grab // interactive move/resize in progress
 
 	W, H    int32
@@ -73,6 +77,7 @@ func New(srv *server.Server, be output.Backend, onClose func()) *Comp {
 		Motion: c.onMotion,
 		Button: c.onButton,
 		Axis:   c.onAxis,
+		Key:    c.onKey,
 		Close:  onClose,
 	})
 	return c
@@ -96,6 +101,9 @@ func (c *Comp) onSurfaceGone(s *server.Surface) {
 	c.windows = removeIf(c.windows, func(w *Window) bool {
 		return w.Surface() == s
 	})
+	if c.kbFocus != nil && c.kbFocus.Surface() == s {
+		c.kbFocus = nil
+	}
 	c.dirty = true
 }
 
@@ -115,6 +123,9 @@ func (c *Comp) onToplevelGone(t *server.Toplevel) {
 	c.windows = removeIf(c.windows, func(w *Window) bool { return w.Tl == t })
 	if c.focus != nil && c.focus.Tl == t {
 		c.focus = nil
+	}
+	if c.kbFocus != nil && c.kbFocus.Tl == t {
+		c.kbFocus = nil
 	}
 	if c.grab != nil && c.grab.win.Tl == t {
 		c.grab = nil
@@ -150,6 +161,9 @@ func (c *Comp) onPopupGone(p *server.Popup) {
 	c.windows = removeIf(c.windows, func(w *Window) bool { return w.Pop == p })
 	if c.focus != nil && c.focus.Pop == p {
 		c.focus = nil
+	}
+	if c.kbFocus != nil && c.kbFocus.Pop == p {
+		c.kbFocus = nil
 	}
 	c.dirty = true
 }
@@ -247,6 +261,11 @@ func (c *Comp) onMotion(x, y float64, time uint32) {
 			w.Surface().PointerEnter(serial, lx, ly)
 		}
 	}
+	// The first hovered window also gets keyboard focus, so typing works
+	// before the first click.
+	if c.kbFocus == nil && c.focus != nil {
+		c.setKbFocus(c.focus)
+	}
 	if c.focus != nil {
 		lx, ly := c.local(c.focus, x, y)
 		c.focus.Surface().PointerMotion(time, lx, ly)
@@ -265,8 +284,11 @@ func (c *Comp) onButton(button, state, time uint32) {
 	}
 
 	w := c.windowAt(int32(c.px), int32(c.py))
-	if w != nil && w.Tl != nil && state == server.ButtonPressed {
-		c.raise(w)
+	if w != nil && state == server.ButtonPressed {
+		if w.Tl != nil {
+			c.raise(w)
+		}
+		c.setKbFocus(w)
 	}
 	if c.focus != nil {
 		c.focus.Surface().PointerButton(c.srv.Serial(), time, button, state)
@@ -286,6 +308,112 @@ func (c *Comp) onAxis(axis uint32, value float64, time uint32) {
 		}
 		c.focus.Surface().PointerAxis(time, axis, value*10, discrete)
 	}
+}
+
+// setKbFocus moves keyboard focus to w (nil clears it), sending the
+// matching wl_keyboard leave/enter events. Caller holds c.mu.
+func (c *Comp) setKbFocus(w *Window) {
+	if w == c.kbFocus {
+		return
+	}
+	serial := c.srv.Serial()
+	if c.kbFocus != nil {
+		c.kbFocus.Surface().KeyboardLeave(serial)
+	}
+	c.kbFocus = w
+	if w != nil {
+		w.Surface().KeyboardEnter(serial)
+		w.Surface().KeyboardModifiers(c.srv.Serial(),
+			c.kbMods&^kbLockBits, 0, c.kbMods&kbLockBits, 0)
+	}
+}
+
+// Keyboard modifier bits, matching the xkb indices in the keymaps this
+// compositor ships (see server.KeymapUS).
+const (
+	kbModShift = 1 << 0
+	kbModCaps  = 1 << 1
+	kbModCtrl  = 1 << 2
+	kbModAlt   = 1 << 3
+	kbModNum   = 1 << 4
+	kbModSuper = 1 << 6
+
+	// kbLockBits are the locking modifiers reported via the "locked"
+	// field of wl_keyboard.modifiers instead of "depressed".
+	kbLockBits = kbModCaps | kbModNum
+)
+
+// evdev scancodes of the modifier keys.
+const (
+	keyLeftShift  = 42
+	keyRightShift = 54
+	keyCapsLock   = 58
+	keyLeftCtrl   = 29
+	keyRightCtrl  = 97
+	keyLeftAlt    = 56
+	keyRightAlt   = 100
+	keyLeftSuper  = 125
+	keyRightSuper = 126
+	keyNumLock    = 69
+)
+
+// onKey routes a key press/release to the focused window, tracking
+// modifier state on the way. Caller is the backend event goroutine.
+func (c *Comp) onKey(key, state, time uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.kbPressed == nil {
+		c.kbPressed = make(map[uint32]bool)
+	}
+	if state == server.KeyPressed {
+		c.kbPressed[key] = true
+	} else {
+		delete(c.kbPressed, key)
+	}
+
+	// Locking modifiers toggle on press, not on hold.
+	if state == server.KeyPressed {
+		switch key {
+		case keyCapsLock:
+			c.kbMods ^= kbModCaps
+		case keyNumLock:
+			c.kbMods ^= kbModNum
+		}
+	}
+
+	mods := c.modifiers()
+	if mods != c.kbMods {
+		c.kbMods = mods
+		if c.kbFocus != nil {
+			c.kbFocus.Surface().KeyboardModifiers(c.srv.Serial(),
+				mods&^kbLockBits, 0, mods&kbLockBits, 0)
+		}
+	}
+
+	if c.kbFocus == nil {
+		return
+	}
+	c.kbFocus.Surface().KeyboardKey(c.srv.Serial(), time, key, state)
+}
+
+// modifiers computes the modifier mask from the pressed keys and the
+// current lock state. Caller holds c.mu.
+func (c *Comp) modifiers() uint32 {
+	mods := c.kbMods & kbLockBits
+	if c.kbPressed[keyLeftShift] || c.kbPressed[keyRightShift] {
+		mods |= kbModShift
+	}
+	if c.kbPressed[keyLeftCtrl] || c.kbPressed[keyRightCtrl] {
+		mods |= kbModCtrl
+	}
+	if c.kbPressed[keyLeftAlt] || c.kbPressed[keyRightAlt] {
+		mods |= kbModAlt
+	}
+	if c.kbPressed[keyLeftSuper] || c.kbPressed[keyRightSuper] {
+		mods |= kbModSuper
+	}
+	return mods
 }
 
 // windowAt returns the topmost window accepting input at (x, y).

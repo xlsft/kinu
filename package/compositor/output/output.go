@@ -16,6 +16,8 @@ type Callbacks struct {
 	Button func(button, state, time uint32)
 	// Axis fires on scroll, value in pixels.
 	Axis func(axis uint32, value float64, time uint32)
+	// Key fires on key press/release (evdev scancode, state 1/0).
+	Key func(key, state, time uint32)
 	// Close fires when the session should terminate.
 	Close func()
 }
