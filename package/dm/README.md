@@ -1,66 +1,72 @@
 # dm
 
-Минимальный display manager на чистом Go: гритер на tty, который
-аутентифицирует пользователя по системной shadow-базе и запускает его
-сессию (по умолчанию — login shell, например с композитором `kinu`).
+A minimal display manager in pure Go: a tty greeter that authenticates
+the user against the system shadow database and starts their session
+(by default — a login shell, for example one running the `kinu`
+compositor).
 
-## Сборка
+## Build
 
 ```
 go build -o dm .
 ```
 
-Зависимости только Go-модульные (`x/sys`), cgo не требуется.
+Only Go module dependencies (`x/sys`); no cgo required.
 
-## Запуск
+## Run
 
-Нужен root (чтение `/etc/shadow` и setuid в сессию). Обычно запускается
-на свободной консоли из inittab или вручную:
+Root is required (to read `/etc/shadow` and setuid into the session).
+Usually started on a free console from inittab or manually:
 
 ```
 sudo ./dm
 sudo ./dm -session "kinu-compositor"
 ```
 
-Флаг `-session` задаёт команду сессии вместо login shell пользователя.
+The `-session` flag sets the session command instead of the user's login
+shell.
 
-Цикл работы: запрос логина и пароля → проверка → запуск сессии от имени
-пользователя → после выхода из сессии снова гритер. При обрыве tty
-(EOF) dm завершается.
+Work cycle: prompt for login and password → verify → start the session
+as the user → after the session exits, back to the greeter. On tty
+hangup (EOF) dm exits.
 
-## Аутентификация
+## Authentication
 
-Пароль проверяется по `/etc/shadow`: реализованы sha512-crypt (`$6$`)
-и sha256-crypt (`$5$`) по спецификации Ульриха Дреппера, без PAM и cgo.
-Заблокированные (`!`, `*`) и беспарольные записи не пускают никогда.
+The password is verified against `/etc/shadow`: sha512-crypt (`$6$`)
+and sha256-crypt (`$5$`) are implemented per Ulrich Drepper's
+specification, without PAM or cgo. Locked (`!`, `*`) and passwordless
+entries never let anyone in.
 
-## Сессия
+## Session
 
-Сессия стартует в новой сессии ядра (`setsid`) с controlling tty и
-правами пользователя (uid, gid, supplementary groups из `/etc/group`),
-рабочий каталог — home. Окружение: `HOME`, `USER`, `LOGNAME`, `SHELL`,
-`PATH`, `TERM`, `XDG_SESSION_TYPE=wayland`, `XDG_SESSION_CLASS=user`,
-`XDG_RUNTIME_DIR` (если каталог уже существует, например его создал
-logind — сам dm им не управляет).
+The session starts in a new kernel session (`setsid`) with a controlling
+tty and the user's privileges (uid, gid, supplementary groups from
+`/etc/group`), with the home directory as the working directory.
+Environment: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TERM`,
+`XDG_SESSION_TYPE=wayland`, `XDG_SESSION_CLASS=user`, `XDG_RUNTIME_DIR`
+(if the directory already exists, e.g. created by logind — dm does not
+manage it itself).
 
-Клавиатурные сигналы (SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU) в
-гритере перехватываются; в ребёнке при exec они сбрасываются в
-значения по умолчанию.
+Keyboard signals (SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU) are
+intercepted in the greeter; in the child they are reset to defaults
+before exec.
 
-## Структура
+## Structure
 
-- `auth.go` — sha256/sha512-crypt и проверка пароля по `/etc/shadow`.
-- `passwd.go` — разбор `/etc/passwd` и `/etc/group`.
-- `session.go` — запуск сессии с credentials и login-окружением.
-- `greeter.go` — промпты на tty, ввод пароля без эха (termios).
-- `main.go` — точка входа и цикл логина.
+- `auth.go` — sha256/sha512-crypt and password verification against
+  `/etc/shadow`.
+- `passwd.go` — parsing `/etc/passwd` and `/etc/group`.
+- `session.go` — launching the session with credentials and a login
+  environment.
+- `greeter.go` — tty prompts, password input without echo (termios).
+- `main.go` — entry point and login loop.
 
-## Ограничения
+## Limitations
 
-- Без PAM: поддерживаются только схемы `$5$`/`$6$`; yescrypt (`$y$`),
-  используемый по умолчанию в современных дистрибутивах, пока не
-  поддержан — такие хэши отвергаются.
-- Без управления VT (переключение консолей, DRM) и без графического
-  гритера — только текстовый tty.
-- `XDG_RUNTIME_DIR` не создаётся: без logind его нужно подготовить
-  снаружи.
+- No PAM: only the `$5$`/`$6$` schemes are supported; yescrypt (`$y$`),
+  the default in modern distributions, is not supported yet — such
+  hashes are rejected.
+- No VT management (console switching, DRM) and no graphical greeter —
+  text tty only.
+- `XDG_RUNTIME_DIR` is not created: without logind it must be prepared
+  externally.

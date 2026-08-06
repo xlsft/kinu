@@ -1,101 +1,110 @@
 # ipc
 
-IPC-брокер для обмена данными между пакетами и процессами kinu через unix-сокет.
-Протокол — JSON поверх newline (одна строка = одно сообщение). Зависимостей нет, только stdlib.
+An IPC broker for exchanging data between kinu packages and processes
+over a unix socket. The protocol is JSON over newlines (one line = one
+message). No dependencies, stdlib only.
 
-## Архитектура
+## Architecture
 
 ```
 ┌──────────┐   ┌──────────────┐   ┌──────────────┐
-│ kinu CLI │──▶│ ipc-брокер   │──▶│ compositor   │
+│ kinu CLI │──▶│ ipc broker   │──▶│ compositor   │
 │ (one-shot)│◂──│ (kinu serve) │◂──│ (registered) │
 └──────────┘   └──────────────┘   └──────────────┘
 ```
 
-- **Брокер** (`kinu serve`) держит unix-сокет и маршрутизирует сообщения между именованными пирами.
-- **Пиры** (пакеты, долгоживущие процессы) регистрируют имя через `Register` и получают адресованные им сообщения.
-- **One-shot клиенты** (`kinu send` / `kinu request`) подключаются, отправляют и отключаются; имени у них нет, поэтому `from` пустой.
+- **Broker** (`kinu serve`) holds the unix socket and routes messages
+  between named peers.
+- **Peers** (packages, long-lived processes) register a name via
+  `Register` and receive messages addressed to them.
+- **One-shot clients** (`kinu send` / `kinu request`) connect, send and
+  disconnect; they have no name, so `from` is empty.
 
-Запрос-ответ коррелируется по полю `id`: отправитель ставит `id`, брокер запоминает источник и возвращает `response`/`error` с тем же `id`.
+Request-response is correlated by the `id` field: the sender sets an
+`id`, the broker remembers the origin and returns the `response`/`error`
+with the same `id`.
 
 ## CLI
 
 ```
-kinu serve                    запустить брокер (foreground, для systemd)
-kinu send <peer> <json>       доставить payload без ожидания ответа
-kinu request <peer> <json>    доставить payload и напечатать ответ
-kinu listen <name>            зарегистрироваться как <name> и печатать входящие
-kinu ping                     проверить, что брокер жив
-kinu peers                    список зарегистрированных пиров
+kinu serve                    run the broker (foreground, for systemd)
+kinu send <peer> <json>       deliver a payload without waiting for a reply
+kinu request <peer> <json>    deliver a payload and print the reply
+kinu listen <name>            register as <name> and print incoming messages
+kinu ping                     check that the broker is alive
+kinu peers                    list registered peers
 ```
 
-Payload для `send`/`request` можно передать аргументом или через stdin:
+The payload for `send`/`request` can be passed as an argument or via
+stdin:
 
 ```sh
 kinu request compositor '{"surface":"list"}'
 echo '{"cmd":"redraw"}' | kinu send compositor
 ```
 
-## Путь сокета
+## Socket path
 
-1. `$KINU_IPC_SOCKET`, если задан;
+1. `$KINU_IPC_SOCKET`, if set;
 2. `$XDG_RUNTIME_DIR/kinu-ipc.sock`;
 3. `/tmp/kinu-ipc-<uid>.sock` (fallback).
 
-Рядом с сокетом создаётся `.lock`-файл (flock) — второй брокер на том же сокете не запустится.
+A `.lock` file (flock) is created next to the socket — a second broker
+on the same socket will not start.
 
-## API для пакетов
+## API for packages
 
 ```go
 import "github.com/xlsft/kinu/package/ipc"
 
-// Долгоживущий пир
+// Long-lived peer
 c, _ := ipc.Dial()
 err := c.Register("compositor", func(ctx context.Context, msg ipc.Message) (any, error) {
-    // msg.Payload — json.RawMessage входящих данных, msg.From — имя отправителя.
-    // Возвращаемое значение маршалится в ответ (если у сообщения был id).
+    // msg.Payload is the json.RawMessage of the incoming data, msg.From is the sender's name.
+    // The returned value is marshaled into the reply (if the message had an id).
     return result, nil
 })
 
-// One-shot клиент
+// One-shot client
 c, _ := ipc.Dial()
 defer c.Close()
 c.Send("compositor", payload)                       // fire-and-forget
-resp, err := c.Request(ctx, "compositor", payload)  // ждёт ответ до ctx.Done()
+resp, err := c.Request(ctx, "compositor", payload)  // waits for a reply until ctx.Done()
 names, err := c.Peers(ctx)
 err = c.Ping(ctx)
 ```
 
-## Протокол
+## Protocol
 
-Одно сообщение на строку, JSON:
+One message per line, JSON:
 
 ```json
 {"id":"a1b2...", "type":"send", "from":"cli", "to":"compositor", "payload":{...}}
 ```
 
-| Поле      | Назначение                                              |
-|-----------|---------------------------------------------------------|
-| `id`      | корреляция запроса и ответа; пустой — fire-and-forget   |
+| Field     | Purpose                                                   |
+|-----------|-----------------------------------------------------------|
+| `id`      | request/reply correlation; empty means fire-and-forget    |
 | `type`    | `register` / `send` / `response` / `error` / `ping` / `peers` |
-| `name`    | имя пира (для `register`)                               |
-| `from`    | отправитель, проставляет брокер                          |
-| `to`      | получатель (для `send`)                                  |
-| `payload` | произвольные данные приложения                           |
-| `error`   | описание ошибки (для `error`)                            |
+| `name`    | peer name (for `register`)                                |
+| `from`    | sender, filled in by the broker                           |
+| `to`      | recipient (for `send`)                                    |
+| `payload` | arbitrary application data                                |
+| `error`   | error description (for `error`)                           |
 
-`ping` и `peers` обслуживает сам брокер, остальное маршрутизируется пирам.
+`ping` and `peers` are served by the broker itself; everything else is
+routed to peers.
 
-## Запуск как сервис
+## Running as a service
 
 ```sh
-./script/install.sh     # сборка в ~/.local/bin + systemd user unit + enable --now
-./script/uninstall.sh   # остановить и удалить
+./script/install.sh     # build into ~/.local/bin + systemd user unit + enable --now
+./script/uninstall.sh   # stop and remove
 systemctl --user status kinu-ipc
 kinu ping               # -> pong
 ```
 
-## Тесты
+## Tests
 
 ```sh
 go test ./... -race
