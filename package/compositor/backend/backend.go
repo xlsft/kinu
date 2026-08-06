@@ -12,6 +12,7 @@ import (
 	"github.com/neurlang/wayland/wl"
 	"github.com/neurlang/wayland/wlclient"
 	"github.com/neurlang/wayland/xdg"
+	"golang.org/x/sys/unix"
 
 	"github.com/xlsft/kinu/package/compositor/output"
 )
@@ -32,6 +33,8 @@ type Backend struct {
 	shm        *wl.Shm
 	seat       *wl.Seat
 	pointer    *wl.Pointer
+	keyboard   *wl.Keyboard
+	keymap     []byte // host keymap, captured from wl_keyboard.keymap
 
 	surface    *wl.Surface
 	xdgSurf    *xdg.Surface
@@ -292,14 +295,25 @@ func (b *Backend) HandleWmBasePing(ev xdg.WmBasePingEvent) {
 	_ = b.shell.Pong(ev.Serial)
 }
 
-// HandleSeatCapabilities grabs the host pointer when it appears.
+// HandleSeatCapabilities grabs the host pointer and keyboard when they
+// appear.
 func (b *Backend) HandleSeatCapabilities(ev wl.SeatCapabilitiesEvent) {
-	const capPointer = 1
+	const (
+		capPointer  = 1
+		capKeyboard = 2
+	)
 	if ev.Capabilities&capPointer != 0 && b.pointer == nil {
 		p, err := b.seat.GetPointer()
 		if err == nil {
 			b.pointer = p
 			wlclient.PointerAddListener(p, b)
+		}
+	}
+	if ev.Capabilities&capKeyboard != 0 && b.keyboard == nil {
+		k, err := b.seat.GetKeyboard()
+		if err == nil {
+			b.keyboard = k
+			wlclient.KeyboardAddListener(k, b)
 		}
 	}
 }
@@ -403,3 +417,54 @@ func (b *Backend) HandlePointerAxisStop(wl.PointerAxisStopEvent) {}
 
 // HandlePointerAxisDiscrete is unused.
 func (b *Backend) HandlePointerAxisDiscrete(wl.PointerAxisDiscreteEvent) {}
+
+// --- keyboard handlers ---
+
+// Keymap returns the host compositor's XKB keymap, captured during
+// Open's roundtrips (the host sends wl_keyboard.keymap right after the
+// keyboard is bound). It returns nil if the host sent none yet.
+func (b *Backend) Keymap() []byte { return b.keymap }
+
+// HandleKeyboardKeymap captures the host keymap for forwarding to the
+// compositor's own clients.
+func (b *Backend) HandleKeyboardKeymap(ev wl.KeyboardKeymapEvent) {
+	if ev.FdError != nil || ev.Format != wl.KeyboardKeymapFormatXkbV1 {
+		return
+	}
+	fd := int(ev.Fd)
+	defer unix.Close(fd)
+	data := make([]byte, 0, ev.Size)
+	var buf [4096]byte
+	for uint32(len(data)) < ev.Size {
+		n, err := unix.Read(fd, buf[:])
+		if n > 0 {
+			data = append(data, buf[:n]...)
+		}
+		if err != nil || n == 0 {
+			break
+		}
+	}
+	if len(data) > 0 {
+		b.keymap = data
+	}
+}
+
+// HandleKeyboardEnter is unused: comp computes its own focus.
+func (b *Backend) HandleKeyboardEnter(wl.KeyboardEnterEvent) {}
+
+// HandleKeyboardLeave is unused: comp computes its own focus.
+func (b *Backend) HandleKeyboardLeave(wl.KeyboardLeaveEvent) {}
+
+// HandleKeyboardKey forwards raw key codes; comp tracks modifiers and
+// focus itself.
+func (b *Backend) HandleKeyboardKey(ev wl.KeyboardKeyEvent) {
+	if b.cb.Key != nil {
+		b.cb.Key(ev.Key, ev.State, ev.Time)
+	}
+}
+
+// HandleKeyboardModifiers is unused: comp tracks its own modifiers.
+func (b *Backend) HandleKeyboardModifiers(wl.KeyboardModifiersEvent) {}
+
+// HandleKeyboardRepeatInfo is unused: key repeat is not implemented.
+func (b *Backend) HandleKeyboardRepeatInfo(wl.KeyboardRepeatInfoEvent) {}
