@@ -27,8 +27,8 @@ func (o *Output) advertise() {
 	_ = o.conn.Send(o.id, 1, mode)
 
 	if o.version >= 2 {
-		_ = o.conn.Send(o.id, 2, proto.NewEncoder().Int32(1)) // scale
-		_ = o.conn.Send(o.id, 3, nil)                         // done
+		_ = o.conn.Send(o.id, 2, nil)                         // done
+		_ = o.conn.Send(o.id, 3, proto.NewEncoder().Int32(1)) // scale
 	}
 }
 
