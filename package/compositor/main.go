@@ -34,10 +34,16 @@ func main() {
 		if err != nil {
 			log.Fatalf("listen: %v", err)
 		}
-		be, err = backend.Open("compositor", 1280, 800)
+		nb, err := backend.Open("compositor", 1280, 800)
 		if err != nil {
 			log.Fatalf("backend: %v", err)
 		}
+		// The host keymap arrives during Open's roundtrips; forward it
+		// to the compositor's own clients.
+		if km := nb.Keymap(); km != nil {
+			srv.SetKeymap(km)
+		}
+		be = nb
 	case "drm":
 		dev := *drmDevice
 		if dev == "" {
@@ -50,6 +56,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("listen: %v", err)
 		}
+		srv.SetKeymap([]byte(server.KeymapUS))
 		be, err = drmb.Open(dev, *tty)
 		if err != nil {
 			log.Fatalf("drm backend: %v (run from a VT as root, or free the device from another compositor)", err)
