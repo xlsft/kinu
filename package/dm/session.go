@@ -22,6 +22,11 @@ func (u *User) StartSession(args []string) error {
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setsid: true,
+		// Make the dm's tty the session's controlling terminal so
+		// login shells get working job control.
+		Setctty:    true,
+		Ctty:       0,
+		Foreground: true,
 		Credential: &syscall.Credential{
 			Uid:    u.UID,
 			Gid:    u.GID,
