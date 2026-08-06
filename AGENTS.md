@@ -16,8 +16,8 @@ Each component lives in `package/<name>/` and is a separate Go module
   - `proto` — Wayland wire protocol: message codec, unix socket,
     fd passing via SCM_RIGHTS;
   - `server` — server side: wl_display/registry/compositor/shm/
-    surface/seat/pointer/output and xdg-shell (wm_base, surface,
-    toplevel, popup);
+    surface/seat/pointer/keyboard/output and xdg-shell (wm_base,
+    surface, toplevel, popup);
   - `output` — interface between the core and output backends
     (`output.Backend`, `output.Callbacks`);
   - `backend` — nested backend: a window on the host compositor,
@@ -30,8 +30,9 @@ Each component lives in `package/<name>/` and is a separate Go module
   - `main.go` — entry point (`go build -o compositor .`).
   Dependencies: `github.com/neurlang/wayland`, `golang.org/x/sys`.
   Limitations: shm buffers only (xrgb8888/argb8888), no EGL/dmabuf;
-  keyboard not implemented (pointer only); no subsurfaces,
-  clipboard/dnd, or xdg-decoration.
+  keyboard uses a built-in "us" keymap in DRM mode (nested mode forwards
+  the host keymap), no key repeat; no subsurfaces, clipboard/dnd, or
+  xdg-decoration.
 
 - `package/dm` — minimal display manager: a text greeter on a tty,
   authentication against `/etc/shadow` (sha512-crypt `$6$` and
