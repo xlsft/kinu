@@ -12,25 +12,16 @@ import (
 	"github.com/neurlang/wayland/wl"
 	"github.com/neurlang/wayland/wlclient"
 	"github.com/neurlang/wayland/xdg"
+
+	"github.com/xlsft/kinu/package/compositor/output"
 )
 
 // Backend is the host-side window the compositor renders into.
 //
-// Callbacks (On*) are invoked from the host dispatch goroutine (Run).
+// Callbacks are invoked from the host dispatch goroutine (Run).
 // Present may be called from any goroutine.
 type Backend struct {
-	// OnFrame fires when the host compositor asks for the next frame.
-	OnFrame func(time uint32)
-	// OnResize fires when the host window is resized.
-	OnResize func(w, h int32)
-	// OnMotion fires on pointer motion, in window coordinates.
-	OnMotion func(x, y float64, time uint32)
-	// OnButton fires on pointer button press/release.
-	OnButton func(button, state, time uint32)
-	// OnAxis fires on scroll, value in pixels.
-	OnAxis func(axis uint32, value float64, time uint32)
-	// OnClose fires when the host window close button is pressed.
-	OnClose func()
+	cb output.Callbacks
 
 	mu sync.Mutex // serializes host protocol requests
 
@@ -61,6 +52,12 @@ type hostBuffer struct {
 	w, h int32
 	busy bool
 }
+
+// Size returns the host window size in pixels.
+func (b *Backend) Size() (int32, int32) { return b.W, b.H }
+
+// SetCallbacks installs the event callbacks.
+func (b *Backend) SetCallbacks(cb *output.Callbacks) { b.cb = *cb }
 
 // Open connects to the host compositor and creates a window of the given
 // size. It returns once the window is configured by the host.
@@ -139,7 +136,7 @@ func (b *Backend) createWindow(title string) error {
 
 // Present copies fb (xrgb8888, W*H*4 bytes) into a free host buffer and
 // commits it. It returns false when every host buffer is busy; the caller
-// should retry on the next OnFrame.
+// should retry on the next Frame callback.
 func (b *Backend) Present(fb []byte) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -331,15 +328,15 @@ func (b *Backend) HandleToplevelConfigure(ev xdg.ToplevelConfigureEvent) {
 		return
 	}
 	b.W, b.H = ev.Width, ev.Height
-	if b.OnResize != nil {
-		b.OnResize(ev.Width, ev.Height)
+	if b.cb.Resize != nil {
+		b.cb.Resize(ev.Width, ev.Height)
 	}
 }
 
 // HandleToplevelClose forwards host close requests.
 func (b *Backend) HandleToplevelClose(xdg.ToplevelCloseEvent) {
-	if b.OnClose != nil {
-		b.OnClose()
+	if b.cb.Close != nil {
+		b.cb.Close()
 	}
 }
 
@@ -357,8 +354,8 @@ func (b *Backend) HandleCallbackDone(ev wl.CallbackDoneEvent) {
 		b.callback = nil
 	}
 	b.mu.Unlock()
-	if b.OnFrame != nil {
-		b.OnFrame(ev.CallbackData)
+	if b.cb.Frame != nil {
+		b.cb.Frame(ev.CallbackData)
 	}
 }
 
@@ -366,8 +363,8 @@ func (b *Backend) HandleCallbackDone(ev wl.CallbackDoneEvent) {
 
 // HandlePointerEnter forwards the initial pointer position.
 func (b *Backend) HandlePointerEnter(ev wl.PointerEnterEvent) {
-	if b.OnMotion != nil {
-		b.OnMotion(float64(ev.SurfaceX), float64(ev.SurfaceY), 0)
+	if b.cb.Motion != nil {
+		b.cb.Motion(float64(ev.SurfaceX), float64(ev.SurfaceY), 0)
 	}
 }
 
@@ -376,22 +373,22 @@ func (b *Backend) HandlePointerLeave(wl.PointerLeaveEvent) {}
 
 // HandlePointerMotion forwards pointer motion.
 func (b *Backend) HandlePointerMotion(ev wl.PointerMotionEvent) {
-	if b.OnMotion != nil {
-		b.OnMotion(float64(ev.SurfaceX), float64(ev.SurfaceY), ev.Time)
+	if b.cb.Motion != nil {
+		b.cb.Motion(float64(ev.SurfaceX), float64(ev.SurfaceY), ev.Time)
 	}
 }
 
 // HandlePointerButton forwards pointer buttons.
 func (b *Backend) HandlePointerButton(ev wl.PointerButtonEvent) {
-	if b.OnButton != nil {
-		b.OnButton(ev.Button, ev.State, ev.Time)
+	if b.cb.Button != nil {
+		b.cb.Button(ev.Button, ev.State, ev.Time)
 	}
 }
 
 // HandlePointerAxis forwards scroll events.
 func (b *Backend) HandlePointerAxis(ev wl.PointerAxisEvent) {
-	if b.OnAxis != nil {
-		b.OnAxis(ev.Axis, float64(ev.Value), ev.Time)
+	if b.cb.Axis != nil {
+		b.cb.Axis(ev.Axis, float64(ev.Value), ev.Time)
 	}
 }
 

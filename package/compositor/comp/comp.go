@@ -9,7 +9,7 @@ package comp
 import (
 	"sync"
 
-	"github.com/xlsft/kinu/package/compositor/backend"
+	"github.com/xlsft/kinu/package/compositor/output"
 	"github.com/xlsft/kinu/package/compositor/server"
 )
 
@@ -32,7 +32,7 @@ func (w *Window) Surface() *server.Surface {
 // Comp is the compositor.
 type Comp struct {
 	srv *server.Server
-	be  *backend.Backend
+	be  output.Backend
 
 	mu      sync.Mutex
 	windows []*Window // stacking order, bottom first
@@ -48,8 +48,10 @@ type Comp struct {
 }
 
 // New wires the compositor to the server hooks and backend callbacks.
-func New(srv *server.Server, be *backend.Backend) *Comp {
-	c := &Comp{srv: srv, be: be, W: be.W, H: be.H}
+// onClose is invoked when the backend session ends; it may be nil.
+func New(srv *server.Server, be output.Backend, onClose func()) *Comp {
+	w, h := be.Size()
+	c := &Comp{srv: srv, be: be, W: w, H: h}
 	c.fb = make([]byte, c.W*c.H*4)
 	c.dirty = true
 
@@ -65,11 +67,14 @@ func New(srv *server.Server, be *backend.Backend) *Comp {
 		PopupGone:    c.onPopupGone,
 	}
 
-	be.OnFrame = c.render
-	be.OnResize = c.onBackendResize
-	be.OnMotion = c.onMotion
-	be.OnButton = c.onButton
-	be.OnAxis = c.onAxis
+	be.SetCallbacks(&output.Callbacks{
+		Frame:  c.render,
+		Resize: c.onBackendResize,
+		Motion: c.onMotion,
+		Button: c.onButton,
+		Axis:   c.onAxis,
+		Close:  onClose,
+	})
 	return c
 }
 
