@@ -7,4 +7,9 @@ require (
 	golang.org/x/sys v0.47.0
 )
 
-require github.com/yalue/native_endian v1.0.2 // indirect
+require (
+	github.com/xlsft/kinu/package/ipc v0.0.0
+	github.com/yalue/native_endian v1.0.2 // indirect
+)
+
+replace github.com/xlsft/kinu/package/ipc => ../ipc

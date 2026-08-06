@@ -66,6 +66,7 @@ func main() {
 	}
 
 	c := comp.New(srv, be, func() { os.Exit(0) })
+	startIPC(c, func() { os.Exit(0) })
 
 	fmt.Printf("compositor listening on %s\n", srv.SocketName())
 	fmt.Printf("start clients with:  WAYLAND_DISPLAY=%s foot\n", srv.SocketName())
