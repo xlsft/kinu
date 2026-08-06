@@ -38,19 +38,24 @@ func main() {
 
 	g := newGreeter(os.Stdin, os.Stdout)
 	for {
-		login(g, *session)
+		if err := login(g, *session); err != nil {
+			// The tty went away (EOF or read error); nothing left
+			// to greet on.
+			return
+		}
 	}
 }
 
-// login runs one greet, authenticate and session cycle.
-func login(g *greeter, session string) {
+// login runs one greet, authenticate and session cycle. An error is
+// returned only when the terminal itself fails.
+func login(g *greeter, session string) error {
 	name, err := g.prompt("kinu login: ")
 	if err != nil {
-		return
+		return err
 	}
 	password, err := g.promptSecret("Password: ")
 	if err != nil {
-		return
+		return err
 	}
 
 	u, uerr := LookupUser(passwdPath, groupPath, name)
@@ -58,7 +63,7 @@ func login(g *greeter, session string) {
 	if uerr != nil || verr != nil {
 		fmt.Fprintln(g.out, "Login incorrect")
 		time.Sleep(2 * time.Second)
-		return
+		return nil
 	}
 
 	var args []string
@@ -72,6 +77,7 @@ func login(g *greeter, session string) {
 	// The session was the foreground process group; take the
 	// terminal back before prompting again.
 	reclaimForeground(g.in)
+	return nil
 }
 
 // reclaimForeground makes the dm's own process group the foreground
