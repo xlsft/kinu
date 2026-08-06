@@ -336,8 +336,9 @@ func (s *Surface) InputHit(x, y int32) bool {
 }
 
 // Rendered is called by the compositor core after the surface's current
-// buffer was composited. It completes frame callbacks and releases
-// replaced buffers.
+// buffer was composited. It releases replaced buffers first and only
+// then completes frame callbacks, so a client repainting synchronously
+// on frame done already has a free buffer.
 func (s *Surface) Rendered(time uint32) {
 	s.mu.Lock()
 	frames := s.frames
@@ -346,11 +347,11 @@ func (s *Surface) Rendered(time uint32) {
 	s.awaitRelease = nil
 	s.mu.Unlock()
 
-	for _, cb := range frames {
-		cb.Done(time)
-	}
 	for _, b := range release {
 		b.Release()
 		b.pool.Unref()
+	}
+	for _, cb := range frames {
+		cb.Done(time)
 	}
 }
